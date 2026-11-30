@@ -82,5 +82,53 @@ class ByteBPETokenizerTests(unittest.TestCase):
                 ByteBPETokenizer.load(path)
 
 
+    def test_priority_encoder_matches_sequential_reference(self) -> None:
+        import random
+        rng = random.Random(20261130)
+        alphabet = "abc नम 🤖"
+        corpora = [
+            ["abababab", "aaaaabbbb", "abcabcabc"],
+            ["नमस्ते नमस्ते", "हिंदी 🤖 हिंदी", "abc नम abc"],
+        ]
+        for corpus in corpora:
+            tokenizer = ByteBPETokenizer.train(corpus, vocab_size=430, min_frequency=1)
+            for _ in range(60):
+                sample = "".join(rng.choice(alphabet) for _ in range(rng.randrange(0, 45)))
+                parts = tokenizer._special_pattern.split(sample) if tokenizer._special_pattern else [sample]
+                expected = []
+                for part in parts:
+                    if not part:
+                        continue
+                    special_id = tokenizer.special_token_ids.get(part)
+                    if special_id is not None:
+                        expected.append(special_id)
+                        continue
+                    sequence = [len(tokenizer.special_tokens) + b for b in part.encode("utf-8")]
+                    for rank, pair in enumerate(tokenizer._merges):
+                        sequence = tokenizer._merge_sequence(
+                            sequence, pair, len(tokenizer.special_tokens) + 256 + rank
+                        )
+                    expected.extend(sequence)
+                self.assertEqual(tokenizer.encode(sample), expected, sample)
+
+    def test_merge_constructor_rejects_non_integer_ids(self) -> None:
+        with self.assertRaises(ValueError):
+            ByteBPETokenizer(merges=[(10.5, 11)])
+        with self.assertRaises(ValueError):
+            ByteBPETokenizer(merges=[(True, 11)])
+
+    def test_special_tokens_reject_a_single_string_argument(self) -> None:
+        with self.assertRaises(TypeError):
+            ByteBPETokenizer(special_tokens="<|user|>")
+        with self.assertRaises(TypeError):
+            ByteBPETokenizer.train(["data"], special_tokens="<|user|>")
+
+    def test_marker_only_corpus_keeps_byte_fallback(self) -> None:
+        tokenizer = ByteBPETokenizer.train(["<|user|><|assistant|>"], vocab_size=300)
+        self.assertEqual(tokenizer.merge_count, 0)
+        sample = "नमस्ते 🤖"
+        self.assertEqual(tokenizer.decode(tokenizer.encode(sample)), sample)
+
+
 if __name__ == "__main__":
     unittest.main()

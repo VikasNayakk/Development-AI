@@ -11,6 +11,7 @@ The first component is a dependency-free UTF-8 byte-level Byte Pair Encoding (BP
 - 256 byte fallback tokens can represent every UTF-8 string, including Hindi and emoji.
 - Reserved control tokens receive stable IDs before byte tokens.
 - BPE merges are learned from the supplied corpus with deterministic tie-breaking.
+- The encoder uses a rank-priority heap to avoid rescanning the complete sequence for every merge.
 - Vocabulary size includes special tokens and the 256 byte fallback tokens.
 - Tokenizer files use a versioned JSON format and validate their merge table when loaded.
 - No pretrained tokenizer, pretrained model weights, hosted API, or runtime dependency is used.
@@ -34,10 +35,13 @@ development-ai-tokenizer encode --tokenizer artifacts/tokenizer.json --text "Hel
 development-ai-tokenizer decode --tokenizer artifacts/tokenizer.json --ids '[110, 111, 112]'
 ```
 
-### Run tests
+### Tests and benchmark
 
 ```bash
 python -m unittest discover -s tests -v
+PYTHONPATH=src python benchmarks/benchmark_tokenizer.py
 ```
+
+The benchmark verifies optimized and sequential encoders return identical token IDs before reporting speed. Timings are machine-dependent and are not CI pass/fail thresholds.
 
 The tokenizer is a foundation, not a complete language model. Dataset preparation, model architecture, training engine, trained weights, inference, local API, and application integration remain separate milestones.

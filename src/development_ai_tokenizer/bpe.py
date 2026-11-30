@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import heapq
 import re
 from collections import Counter
 from pathlib import Path
@@ -30,6 +31,8 @@ class ByteBPETokenizer:
         merges: Sequence[tuple[int, int]] = (),
         token_bytes: Sequence[bytes] | None = None,
     ) -> None:
+        if isinstance(special_tokens, (str, bytes)):
+            raise TypeError("special_tokens must be a sequence of token strings, not one string.")
         self._special_tokens = tuple(special_tokens)
         self._validate_special_tokens(self._special_tokens)
         self._special_to_id = {token: i for i, token in enumerate(self._special_tokens)}
@@ -37,7 +40,13 @@ class ByteBPETokenizer:
         self._token_bytes = list(token_bytes) if token_bytes is not None else [
             bytes((value,)) for value in range(256)
         ]
-        self._merges = [(int(left), int(right)) for left, right in merges]
+        normalized_merges: list[tuple[int, int]] = []
+        for pair in merges:
+            if (not isinstance(pair, (tuple, list)) or len(pair) != 2
+                    or any(type(value) is not int for value in pair)):
+                raise ValueError("Every merge must be a pair of integer token IDs.")
+            normalized_merges.append((pair[0], pair[1]))
+        self._merges = normalized_merges
         self._validate_model_state()
         self._special_pattern = self._build_special_pattern(self._special_tokens)
 
@@ -57,6 +66,8 @@ class ByteBPETokenizer:
             raise ValueError("Special tokens must be unique.")
 
     def _validate_model_state(self) -> None:
+        if any(not isinstance(token, bytes) or not token for token in self._token_bytes):
+            raise ValueError("Vocabulary entries must be non-empty byte strings.")
         base = [bytes((value,)) for value in range(256)]
         if self._token_bytes[:256] != base:
             raise ValueError("The first 256 vocabulary entries must be byte fallbacks.")
@@ -96,6 +107,8 @@ class ByteBPETokenizer:
         special_tokens: Sequence[str] = DEFAULT_SPECIAL_TOKENS,
     ) -> "ByteBPETokenizer":
         """Learn deterministic BPE merges from a corpus of Unicode strings."""
+        if isinstance(special_tokens, (str, bytes)):
+            raise TypeError("special_tokens must be a sequence of token strings, not one string.")
         special = tuple(special_tokens)
         cls._validate_special_tokens(special)
         if isinstance(vocab_size, bool) or not isinstance(vocab_size, int):
@@ -159,6 +172,75 @@ class ByteBPETokenizer:
                 i += 1
         return result
 
+    def _encode_segment(self, raw: bytes) -> list[int]:
+        """Encode one ordinary-text segment with a rank-priority merge queue.
+
+        A linked-index representation avoids rescanning the full token list for
+        every learned merge. Heap entries are invalidated lazily after edits.
+        """
+        if not raw:
+            return []
+        offset = self._special_count
+        token_ids = [offset + value for value in raw]
+        count = len(token_ids)
+        if not self._merges or count < 2:
+            return token_ids
+
+        ranks: dict[tuple[int, int], int] = {}
+        for rank, pair in enumerate(self._merges):
+            ranks.setdefault(pair, rank)
+
+        previous = [i - 1 for i in range(count)]
+        following = [i + 1 if i + 1 < count else -1 for i in range(count)]
+        alive = [True] * count
+        versions = [0] * count
+        queue: list[tuple[int, int, int, int]] = []
+
+        def offer(left_index: int) -> None:
+            if left_index < 0 or not alive[left_index]:
+                return
+            right_index = following[left_index]
+            if right_index < 0 or not alive[right_index]:
+                return
+            rank = ranks.get((token_ids[left_index], token_ids[right_index]))
+            if rank is not None:
+                heapq.heappush(queue, (
+                    rank, left_index, versions[left_index], versions[right_index]
+                ))
+
+        for index in range(count - 1):
+            offer(index)
+
+        while queue:
+            rank, left_index, left_version, right_version = heapq.heappop(queue)
+            if not alive[left_index] or versions[left_index] != left_version:
+                continue
+            right_index = following[left_index]
+            if right_index < 0 or not alive[right_index] or versions[right_index] != right_version:
+                continue
+            if ranks.get((token_ids[left_index], token_ids[right_index])) != rank:
+                continue
+
+            token_ids[left_index] = offset + 256 + rank
+            versions[left_index] += 1
+            alive[right_index] = False
+            versions[right_index] += 1
+            next_index = following[right_index]
+            following[left_index] = next_index
+            if next_index >= 0:
+                previous[next_index] = left_index
+
+            offer(previous[left_index])
+            offer(left_index)
+
+        result: list[int] = []
+        index = 0
+        while index >= 0:
+            if alive[index]:
+                result.append(token_ids[index])
+            index = following[index]
+        return result
+
     def encode(self, text: str) -> list[int]:
         """Encode text, treating configured marker strings as special tokens."""
         if not isinstance(text, str):
@@ -173,13 +255,8 @@ class ByteBPETokenizer:
             special_id = self._special_to_id.get(part)
             if special_id is not None:
                 result.append(special_id)
-                continue
-            sequence = [self._special_count + b for b in part.encode("utf-8")]
-            for i, pair in enumerate(self._merges):
-                sequence = self._merge_sequence(
-                    sequence, pair, self._special_count + 256 + i
-                )
-            result.extend(sequence)
+            else:
+                result.extend(self._encode_segment(part.encode("utf-8")))
         return result
 
     def decode(self, token_ids: Iterable[int]) -> str:

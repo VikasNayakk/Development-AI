@@ -16,6 +16,10 @@ The default markers provide padding, sequence boundaries, and system/user/assist
 
 Text is encoded to UTF-8 before tokenization. This supports Hindi, emoji, and other scripts without unknown characters. Decoding validates UTF-8 and rejects invalid token-ID sequences.
 
+## Encoding performance
+
+The encoder uses a rank-priority heap and linked token positions. It processes the earliest available learned merge first, lazily discards stale heap entries, and updates only neighboring pairs after a merge. This avoids rescanning the entire token sequence once for every learned merge. The benchmark compares the optimized implementation with the original sequential merge encoder and verifies that token IDs are identical before reporting timings.
+
 ## Persistence
 
 The JSON artifact records a format name, schema version, special tokens, base64-encoded vocabulary byte strings, and ordered merge pairs. Loading validates the base byte tokens, merge references, and concatenated bytes.
